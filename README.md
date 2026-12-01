@@ -15,10 +15,26 @@ it red when it gets low, and tells you before it becomes your problem.
   the one you care about.
 - **It tells you when it matters.** Low battery, fully charged, and optionally
   when a device drops off.
+- **Headset mode in one click.** Right-click the bar item to switch a
+  Bluetooth headset between music mode (A2DP, high quality audio) and headset
+  mode (HFP, microphone on). The icon gets a microphone boom while headset
+  mode is on, and the panel has the same switch.
 - **Codec and Soundcore details.** Bluetooth headsets show their codec, and
   Soundcore devices can also show the ANC mode and per-bud battery.
 - **Nothing running in the background.** No daemon, no background process, no
   dependency required. It reads what your system already knows.
+
+## Headset mode
+
+Bluetooth headsets can either play high quality audio or use their microphone,
+not both. Right-click omajuice in the bar, or use the switch in the panel, to
+go back and forth. omajuice picks the best codec the headset offers for each
+mode (AAC or SBC for music, mSBC or CVSD for calls), so there is nothing to
+configure. It follows switches made anywhere else too, such as from the audio
+settings or by an app that starts a call.
+
+The switch uses `pactl`, which comes with PipeWire's PulseAudio support and is
+part of every Omarchy install.
 
 ## Soundcore details (optional)
 

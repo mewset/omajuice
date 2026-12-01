@@ -244,6 +244,111 @@ Item {
     return ""
   }
 
+  // Normalised MAC -> Model.ProfileMode, read from the profile PipeWire puts on
+  // each Bluetooth sink it has bound. Switching the card profile updates the
+  // sink, so the bar follows a switch made here, from pavucontrol or from the
+  // headset itself without anything polling or subscribing.
+  readonly property var sinkModes: {
+    var modes = {}
+    var sinks = root.bluetoothSinks
+    for (var i = 0; i < sinks.length; i++) {
+      var node = sinks[i]
+      if (!node.ready || !node.properties) continue
+      var mac = Model.normalizeMac(node.properties["api.bluez5.address"])
+      var mode = Model.profileMode(node.properties["api.bluez5.profile"])
+      if (mac !== "" && mode !== "") modes[mac] = mode
+    }
+    return modes
+  }
+
+  // What a right click on the bar switches, null when nothing can be.
+  readonly property var modeTarget: Model.modeTarget(devices, sinkModes)
+
+  function modeFor(mac) {
+    return sinkModes[mac] || ""
+  }
+
+  // One switch at a time: { mac, model, target, stage }, null when idle. A
+  // click while a switch runs is dropped, not queued - a queued toggle would
+  // read a mode that is about to change.
+  property var _modeJob: null
+  readonly property bool modeSwitching: _modeJob !== null
+
+  function toggleMode(mac) {
+    if (_modeJob !== null || !sinkModes[mac]) return
+    var model = ""
+    for (var i = 0; i < devices.length; i++) {
+      if (Model.macFromNativePath(devices[i].nativePath) === mac) model = devices[i].model
+    }
+    if (model === "") return
+    _runModeStep({ mac: mac, model: model, target: Model.toggledMode(sinkModes[mac]), stage: "cards" },
+        Model.CARDS_COMMAND)
+  }
+
+  function _runModeStep(job, command) {
+    _modeJob = job
+    modeProcess.command = command
+    modeProcess.running = true
+    modeTimeout.restart()
+  }
+
+  // Step one lists the cards to find the best profile for the target mode,
+  // step two sets it. The profile is never named in advance: which codecs a
+  // headset offers is only known from the card itself.
+  function _modeStepEnded(exitCode, text) {
+    var job = _modeJob
+    if (job === null) return
+    modeTimeout.stop()
+
+    if (job.stage === "cards") {
+      var card = exitCode === 0 ? Model.cardForMac(text, job.mac) : null
+      var command = card ? Model.setProfileCommand(card.name, Model.bestProfile(card, job.target)) : null
+      if (command !== null) {
+        _runModeStep({ mac: job.mac, model: job.model, target: job.target, stage: "set" }, command)
+        return
+      }
+    }
+
+    _modeJob = null
+    var ok = job.stage === "set" && exitCode === 0
+    var kind = !ok ? "mode-failed"
+        : job.target === Model.ProfileMode.Headset ? "headset-mode" : "music-mode"
+    notifyEvents([{ kind: kind, key: "mode:" + job.mac, model: job.model, percentage: 0 }])
+  }
+
+  // Watchdog only, like soundcoreTimeout: pactl answers in milliseconds, so
+  // one that hangs is ended to unlock the switch.
+  Timer {
+    id: modeTimeout
+    interval: 5000
+    repeat: false
+    onTriggered: {
+      if (modeProcess.running) modeProcess.signal(15)
+    }
+  }
+
+  Process {
+    id: modeProcess
+    running: false
+    command: []
+    stdout: StdioCollector {
+      id: modeStdout
+      waitForEnd: true
+    }
+    onExited: function (exitCode) {
+      root._modeStepEnded(exitCode, String(modeStdout.text || ""))
+    }
+    // Same guard as soundcoreProcess: a command that fails to start (pactl
+    // missing) emits no exited, and would leave the switch locked.
+    onRunningChanged: {
+      if (running || root._modeJob === null) return
+      var job = root._modeJob
+      Qt.callLater(function () {
+        if (root._modeJob === job && !modeProcess.running) root._modeStepEnded(-1, "")
+      })
+    }
+  }
+
   // Normalised MAC -> { status, values }. Replaced wholesale on every change,
   // like _queue, so the panel's bindings see each one.
   property var soundcore: ({})

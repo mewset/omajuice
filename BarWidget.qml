@@ -5,7 +5,9 @@ import qs.Commons
 import "Model.js" as Model
 
 // Bar item: an icon plus the lowest selected device's level, and the count
-// when more than one device is selected. Left click toggles the panel.
+// when more than one device is selected. Left click toggles the panel, right
+// click switches the Bluetooth headset between music and headset mode -
+// right click being the bar's secondary action, as on custom widgets.
 //
 // This widget never notifies. One instance exists per monitor, so
 // notification logic here would fire once per screen; all notification
@@ -37,8 +39,12 @@ BarWidget {
   // bar. U+F02CB is the headphones glyph, the same one the shell's own
   // audio plugin uses for headphones (Panel.qml's outputIcon, "isHeadphones"
   // branch). U+F0084 is the battery-charging glyph from the same Material
-  // Design Nerd Font family.
-  readonly property string deviceGlyph: summary.charging ? "\u{f0084}" : "\u{f02cb}"
+  // Design Nerd Font family. U+F02CE is md-headset, headphones with a
+  // microphone boom: headset mode wins over charging, because a live
+  // microphone and call-quality audio are what the user has to notice.
+  readonly property var modeTarget: service ? service.modeTarget : null
+  readonly property bool headsetMode: modeTarget !== null && modeTarget.mode === Model.ProfileMode.Headset
+  readonly property string deviceGlyph: headsetMode ? "\u{f02ce}" : summary.charging ? "\u{f0084}" : "\u{f02cb}"
   readonly property string barFontFamily: bar ? bar.fontFamily : Style.fontFamily
   readonly property color barForeground: bar ? bar.barForeground : Color.foreground
   readonly property color levelColor: summary.lowest >= 0 && summary.lowest <= lowBatteryThreshold
@@ -77,6 +83,10 @@ BarWidget {
   function toggle() {
     if (opened) close()
     else open()
+  }
+
+  function toggleMode() {
+    if (service && modeTarget) service.toggleMode(modeTarget.mac)
   }
 
   // Forwarded so this widget can stand in for the panel as the bar's popout
@@ -133,7 +143,11 @@ BarWidget {
     // are what determines the item's length along the bar, and the slot's
     // width is pinned regardless, so column.implicitHeight is already right.
     implicitHeight: root.vertical ? column.implicitHeight : root.barSize
-    onClicked: root.toggle()
+    acceptedButtons: Qt.LeftButton | Qt.RightButton
+    onClicked: function (mouse) {
+      if (mouse.button === Qt.RightButton) root.toggleMode()
+      else root.toggle()
+    }
 
     // Horizontal bar: icon and level side by side on one line.
     Row {

@@ -463,6 +463,117 @@ function detailsFor(rawCodec, soundcore) {
   return details
 }
 
+// Headset mode is the Bluetooth hands-free profile (HFP): microphone on,
+// call-quality audio. Music mode is A2DP: high quality audio, no microphone.
+// PipeWire names the card profiles after them, and lists one profile per
+// codec, so a mode is a family of profile names, never a single one.
+var ProfileMode = {
+  Music: "music",
+  Headset: "headset"
+}
+
+var PROFILE_PREFIXES = [
+  { prefix: "a2dp-sink", mode: ProfileMode.Music },
+  { prefix: "headset-head-unit", mode: ProfileMode.Headset }
+]
+
+function profileMode(profile) {
+  if (typeof profile !== "string") return ""
+  for (var i = 0; i < PROFILE_PREFIXES.length; i++) {
+    if (profile.indexOf(PROFILE_PREFIXES[i].prefix) === 0) return PROFILE_PREFIXES[i].mode
+  }
+  return ""
+}
+
+// Headset mode goes back to music, everything else (music, or a card that is
+// off or in a profile this plugin does not know) goes to headset mode.
+function toggledMode(currentMode) {
+  return currentMode === ProfileMode.Headset ? ProfileMode.Music : ProfileMode.Headset
+}
+
+// The device a click on the bar switches: the first present Bluetooth
+// headset (devices arrive lowest level first, the same one the bar shows)
+// that PipeWire currently has in a known mode. modes maps a normalised MAC to
+// that device's ProfileMode, "" when its sink is missing or unknown.
+function modeTarget(devices, modes) {
+  var list = devices || []
+  var known = modes || {}
+  for (var i = 0; i < list.length; i++) {
+    var device = list[i]
+    if (device.connection !== "Bluetooth" || device.isPresent !== true || !isAudioDevice(device)) continue
+    var mac = macFromNativePath(device.nativePath)
+    if (mac === "" || !known[mac]) continue
+    return { mac: mac, model: device.model, mode: known[mac] }
+  }
+  return null
+}
+
+var CARDS_COMMAND = ["pactl", "-f", "json", "list", "cards"]
+
+var CARD_PREFIX = "bluez_card."
+
+// The card is matched by the address BlueZ gives PipeWire, falling back to
+// the card name, which carries the same MAC with underscores.
+function cardForMac(text, mac) {
+  var wanted = normalizeMac(mac)
+  if (wanted === "") return null
+  var list = parseJson(text)
+  if (!Array.isArray(list)) return null
+
+  for (var i = 0; i < list.length; i++) {
+    var card = list[i]
+    if (!isPlainObject(card) || typeof card.name !== "string") continue
+    var properties = isPlainObject(card.properties) ? card.properties : {}
+    var address = normalizeMac(properties["api.bluez5.address"])
+    var byName = card.name.indexOf(CARD_PREFIX) === 0
+        && normalizeMac(card.name.slice(CARD_PREFIX.length)) === wanted
+    if (address !== wanted && !(address === "" && byName)) continue
+
+    var profiles = []
+    var source = isPlainObject(card.profiles) ? card.profiles : {}
+    for (var name in source) {
+      var profile = source[name]
+      if (!isPlainObject(profile)) continue
+      profiles.push({
+        name: name,
+        priority: Number(profile.priority) || 0,
+        available: profile.available !== false
+      })
+    }
+
+    return {
+      name: card.name,
+      activeProfile: typeof card.active_profile === "string" ? card.active_profile : "",
+      profiles: profiles
+    }
+  }
+  return null
+}
+
+// The available profile with the highest priority within the mode. PipeWire
+// ranks its codecs through that priority, so this picks AAC over SBC for
+// music and mSBC over CVSD for headset mode without naming either.
+function bestProfile(card, mode) {
+  if (!card || !Array.isArray(card.profiles)) return ""
+  var best = null
+  for (var i = 0; i < card.profiles.length; i++) {
+    var profile = card.profiles[i]
+    if (profile.available !== true || profileMode(profile.name) !== mode) continue
+    if (best === null || profile.priority > best.priority) best = profile
+  }
+  return best ? best.name : ""
+}
+
+// Both values come out of pactl, but each still ends up as an argument: one
+// that starts with a dash would be read as an option.
+var PACTL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/
+
+function setProfileCommand(cardName, profile) {
+  if (typeof cardName !== "string" || typeof profile !== "string") return null
+  if (!PACTL_NAME.test(cardName) || !PACTL_NAME.test(profile)) return null
+  return ["pactl", "set-card-profile", cardName, profile]
+}
+
 var APP_NAME = "omajuice"
 
 function notificationText(event) {
@@ -471,6 +582,15 @@ function notificationText(event) {
   }
   if (event.kind === "disconnected") {
     return { headline: "Device disconnected", body: String(event.model) }
+  }
+  if (event.kind === "headset-mode") {
+    return { headline: "Headset mode", body: String(event.model) + ": microphone on" }
+  }
+  if (event.kind === "music-mode") {
+    return { headline: "Music mode", body: String(event.model) + ": high quality audio" }
+  }
+  if (event.kind === "mode-failed") {
+    return { headline: "Could not switch mode", body: String(event.model) }
   }
   return {
     headline: "Battery low",
@@ -481,6 +601,9 @@ function notificationText(event) {
 function notificationIcon(event) {
   if (event.kind === "charged") return "battery-full-charged"
   if (event.kind === "disconnected") return "audio-headset"
+  if (event.kind === "headset-mode") return "audio-headset"
+  if (event.kind === "music-mode") return "audio-headphones"
+  if (event.kind === "mode-failed") return "dialog-warning"
   return "battery-caution"
 }
 
@@ -553,6 +676,14 @@ if (typeof module !== "undefined") {
     levelFromFifths: levelFromFifths,
     MODE_LABELS: MODE_LABELS,
     UNAVAILABLE_LABEL: UNAVAILABLE_LABEL,
-    detailsFor: detailsFor
+    detailsFor: detailsFor,
+    ProfileMode: ProfileMode,
+    profileMode: profileMode,
+    toggledMode: toggledMode,
+    modeTarget: modeTarget,
+    CARDS_COMMAND: CARDS_COMMAND,
+    cardForMac: cardForMac,
+    bestProfile: bestProfile,
+    setProfileCommand: setProfileCommand
   }
 }

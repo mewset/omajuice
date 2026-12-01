@@ -141,6 +141,7 @@ Panel {
             readonly property var details: detailed && root.service
               ? Model.detailsFor(root.service.codecFor(modelData), root.service.soundcore[mac])
               : { codec: "", mode: "", modeClickable: false, batteries: "" }
+            readonly property string mode: mac !== "" && root.service ? root.service.modeFor(mac) : ""
 
             RowLayout {
               Layout.fillWidth: true
@@ -226,6 +227,33 @@ Panel {
               font.pixelSize: Style.font.bodySmall
               textFormat: Text.PlainText
               text: deviceItem.details.batteries
+            }
+
+            // The same switch a right click on the bar item makes. Only shown
+            // while PipeWire has the device in music or headset mode; a card
+            // that is off has nothing to switch between.
+            RowLayout {
+              visible: deviceItem.mode !== ""
+              Layout.fillWidth: true
+              Layout.topMargin: Style.space(2)
+              spacing: Style.space(10)
+
+              Text {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                textFormat: Text.PlainText
+                text: "Headset mode (microphone)"
+              }
+
+              ToggleSwitch {
+                checked: deviceItem.mode === Model.ProfileMode.Headset
+                busy: root.service ? root.service.modeSwitching : false
+                foreground: root.foreground
+                onToggled: root.service.toggleMode(deviceItem.mac)
+              }
             }
           }
         }

@@ -536,3 +536,128 @@ test("detailsFor skips parts a model does not report", () => {
   assert.equal(noMode.mode, "")
   assert.equal(noMode.modeClickable, false)
 })
+
+// Trimmed from `pactl -f json list cards` with a Soundcore P40i connected.
+const P40I_CARDS = JSON.stringify([
+  {
+    name: "alsa_card.pci-0000_00_1f.3",
+    active_profile: "output:analog-stereo",
+    properties: { "device.api": "alsa" },
+    profiles: { "output:analog-stereo": { priority: 6500, available: true } }
+  },
+  {
+    name: "bluez_card.88_0E_85_2F_FB_03",
+    active_profile: "a2dp-sink",
+    properties: { "api.bluez5.address": "88:0E:85:2F:FB:03", "device.description": "soundcore P40i" },
+    profiles: {
+      "off": { description: "Off", priority: 0, available: true },
+      "a2dp-sink-sbc": { priority: 132, available: true },
+      "a2dp-sink-sbc_xq": { priority: 131, available: true },
+      "a2dp-sink": { priority: 133, available: true },
+      "headset-head-unit-cvsd": { priority: 5, available: true },
+      "headset-head-unit": { priority: 6, available: true }
+    }
+  }
+])
+
+const P40I_MAC = "880e852ffb03"
+
+test("profileMode groups profiles by family and ignores the rest", () => {
+  assert.equal(Model.profileMode("a2dp-sink"), "music")
+  assert.equal(Model.profileMode("a2dp-sink-sbc_xq"), "music")
+  assert.equal(Model.profileMode("headset-head-unit"), "headset")
+  assert.equal(Model.profileMode("headset-head-unit-cvsd"), "headset")
+  assert.equal(Model.profileMode("off"), "")
+  assert.equal(Model.profileMode("a2dp-source"), "")
+  assert.equal(Model.profileMode("headset-audio-gateway"), "")
+  assert.equal(Model.profileMode(undefined), "")
+})
+
+test("toggledMode leaves headset mode for music and goes to headset from anything else", () => {
+  assert.equal(Model.toggledMode("headset"), "music")
+  assert.equal(Model.toggledMode("music"), "headset")
+  assert.equal(Model.toggledMode(""), "headset")
+})
+
+test("cardForMac finds the Bluetooth card by address", () => {
+  const card = Model.cardForMac(P40I_CARDS, "88:0E:85:2F:FB:03")
+  assert.equal(card.name, "bluez_card.88_0E_85_2F_FB_03")
+  assert.equal(card.activeProfile, "a2dp-sink")
+  assert.equal(card.profiles.length, 6)
+})
+
+test("cardForMac falls back to the card name when the address is missing", () => {
+  const text = JSON.stringify([{ name: "bluez_card.88_0E_85_2F_FB_03", profiles: {} }])
+  assert.equal(Model.cardForMac(text, P40I_MAC).name, "bluez_card.88_0E_85_2F_FB_03")
+})
+
+test("cardForMac returns null for other devices and unusable output", () => {
+  assert.equal(Model.cardForMac(P40I_CARDS, "aa:bb:cc:dd:ee:ff"), null)
+  assert.equal(Model.cardForMac(P40I_CARDS, "not a mac"), null)
+  assert.equal(Model.cardForMac("Connection failure", P40I_MAC), null)
+  assert.equal(Model.cardForMac("{}", P40I_MAC), null)
+  assert.equal(Model.cardForMac("[null, 3, {\"name\": 7}]", P40I_MAC), null)
+})
+
+test("bestProfile picks the highest priority profile within the mode", () => {
+  const card = Model.cardForMac(P40I_CARDS, P40I_MAC)
+  assert.equal(Model.bestProfile(card, "music"), "a2dp-sink")
+  assert.equal(Model.bestProfile(card, "headset"), "headset-head-unit")
+})
+
+test("bestProfile skips unavailable profiles and reports when nothing fits", () => {
+  const card = {
+    profiles: [
+      { name: "headset-head-unit", priority: 6, available: false },
+      { name: "headset-head-unit-cvsd", priority: 5, available: true },
+      { name: "off", priority: 0, available: true }
+    ]
+  }
+  assert.equal(Model.bestProfile(card, "headset"), "headset-head-unit-cvsd")
+  assert.equal(Model.bestProfile(card, "music"), "")
+  assert.equal(Model.bestProfile(null, "music"), "")
+})
+
+test("setProfileCommand passes card and profile as separate arguments", () => {
+  assert.deepEqual(
+    Model.setProfileCommand("bluez_card.88_0E_85_2F_FB_03", "headset-head-unit"),
+    ["pactl", "set-card-profile", "bluez_card.88_0E_85_2F_FB_03", "headset-head-unit"]
+  )
+})
+
+test("setProfileCommand refuses names that could be read as options or carry shell syntax", () => {
+  assert.equal(Model.setProfileCommand("-h", "a2dp-sink"), null)
+  assert.equal(Model.setProfileCommand("bluez_card.x", "--help"), null)
+  assert.equal(Model.setProfileCommand("bluez_card.x; rm -rf /", "a2dp-sink"), null)
+  assert.equal(Model.setProfileCommand("bluez_card.x", ""), null)
+  assert.equal(Model.setProfileCommand(null, "a2dp-sink"), null)
+})
+
+test("modeTarget picks the first present Bluetooth headset with a known mode", () => {
+  const usb = Model.toDevice({ model: "Arctis 7", type: Model.DeviceType.Headset, isPresent: true, nativePath: "/sys/usb1/1-2", percentage: 0.1 })
+  const absent = Model.toDevice({ model: "Old buds", type: Model.DeviceType.Headset, isPresent: false, nativePath: "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF", percentage: 0.2 })
+  const buds = Model.toDevice({ model: "soundcore P40i", type: Model.DeviceType.Headset, isPresent: true, nativePath: "/org/bluez/hci0/dev_88_0E_85_2F_FB_03", percentage: 0.8 })
+  const modes = { aabbccddeeff: "music", [P40I_MAC]: "headset" }
+
+  assert.deepEqual(Model.modeTarget([usb, absent, buds], modes), { mac: P40I_MAC, model: "soundcore P40i", mode: "headset" })
+  assert.equal(Model.modeTarget([usb, absent, buds], {}), null)
+  assert.equal(Model.modeTarget([], modes), null)
+})
+
+test("mode notifications name the device and keep its name in the last argument", () => {
+  const on = Model.notificationText({ kind: "headset-mode", model: "soundcore P40i" })
+  assert.equal(on.headline, "Headset mode")
+  assert.equal(on.body, "soundcore P40i: microphone on")
+
+  const off = Model.notificationText({ kind: "music-mode", model: "soundcore P40i" })
+  assert.equal(off.headline, "Music mode")
+
+  const failed = Model.notificationText({ kind: "mode-failed", model: "soundcore P40i" })
+  assert.equal(failed.headline, "Could not switch mode")
+
+  for (const kind of ["headset-mode", "music-mode", "mode-failed"]) {
+    const command = Model.notificationCommand({ kind: kind, model: "--exec" }, 7)
+    assert.equal(command[command.length - 1], Model.notificationText({ kind: kind, model: "--exec" }).body)
+    assert.equal(command[command.indexOf("-u") + 1], "low")
+  }
+})
