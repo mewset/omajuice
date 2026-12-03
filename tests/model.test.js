@@ -357,20 +357,46 @@ test("the notification command passes every value as its own argument", () => {
   assert.equal(command.indexOf("Jabra; rm -rf / at 5%") !== -1, true)
 })
 
+const NOTIFICATION_KINDS = ["low", "charged", "disconnected", "headset-mode", "music-mode", "mode-failed"]
+
+// Names a device could give itself to steer omarchy-notification-send, which
+// reads a description that is a known flag (or --flag=value) as that option.
+const FLAG_LIKE_MODELS = [
+  "--exec", "-i", "-r", "-p", "--transient", "--action",
+  "--replace-id=5", "--app-name=Firefox", "--icon=x", "--urgency=critical",
+  "--glyph=x", "--image=/x", "--expire-time=0", "-"
+]
+
 test("the headline and body are the final two arguments, so nothing can follow the device-controlled body", () => {
-  const kinds = ["low", "charged", "disconnected"]
-  const dangerousModels = ["--exec", "-i"]
-  for (const kind of kinds) {
-    for (const model of dangerousModels) {
+  for (const kind of NOTIFICATION_KINDS) {
+    for (const model of FLAG_LIKE_MODELS) {
       for (const replaceId of [0, 42]) {
         const event = { kind: kind, model: model, percentage: 5 }
         const text = Model.notificationText(event)
         const command = Model.notificationCommand(event, replaceId)
         assert.equal(command[command.length - 2], text.headline)
-        assert.equal(command[command.length - 1], text.body)
+        assert.equal(command[command.length - 1].replace(/^\u2060/, ""), text.body)
       }
     }
   }
+})
+
+test("a device name that looks like an option is never passed as one", () => {
+  for (const kind of NOTIFICATION_KINDS) {
+    for (const model of FLAG_LIKE_MODELS) {
+      const event = { kind: kind, model: model, percentage: 5 }
+      const command = Model.notificationCommand(event, 7)
+      const positionals = command.slice(-2)
+      for (const value of positionals) assert.notEqual(value.charAt(0), "-", kind + " / " + model)
+      assert.equal(command[command.indexOf("--app-name") + 1], "omajuice")
+      assert.equal(command.filter((arg) => arg === "-r").length, 1)
+    }
+  }
+})
+
+test("an ordinary device name reaches the notification unchanged", () => {
+  const command = Model.notificationCommand({ kind: "charged", model: "Sony WH-1000XM4", percentage: 100 }, 0)
+  assert.equal(command[command.length - 1], "Sony WH-1000XM4")
 })
 
 test("low battery is urgent, the other kinds are not", () => {
@@ -657,7 +683,7 @@ test("mode notifications name the device and keep its name in the last argument"
 
   for (const kind of ["headset-mode", "music-mode", "mode-failed"]) {
     const command = Model.notificationCommand({ kind: kind, model: "--exec" }, 7)
-    assert.equal(command[command.length - 1], Model.notificationText({ kind: kind, model: "--exec" }).body)
+    assert.equal(command[command.length - 1], "\u2060" + Model.notificationText({ kind: kind, model: "--exec" }).body)
     assert.equal(command[command.indexOf("-u") + 1], "low")
   }
 })

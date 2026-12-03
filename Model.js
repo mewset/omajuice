@@ -607,20 +607,28 @@ function notificationIcon(event) {
   return "battery-caution"
 }
 
-// Every value is its own array element. Nothing is ever assembled into a shell
-// string, so a device that names itself after a command cannot run one.
+// omarchy-notification-send takes the headline and description as positionals,
+// but a description that is a known flag (-r, --exec) or --flag=value
+// (--app-name=Firefox, --replace-id=5) is read as that option instead. The
+// script has no "--" end-of-options marker.
 //
-// All flags come before the two positionals (headline, then body), and body
-// is always last. omarchy-notification-send takes its headline and an
-// optional description as the first one or two positionals that are not a
-// recognized flag, then treats a trailing --exec as consuming the rest of
-// the line as a click command. body is device-controlled text (a Bluetooth
-// device's advertised model name), so if it were followed by more argv a
-// device could name itself a flag, or "--exec ...", and hijack that tail.
-// Putting body last means there is nothing after it left to hijack: a body
-// that happens to equal a flag can at worst make the description slot go
-// missing or the send fail, never redirect a later flag or arm a click
-// command.
+// The body carries device-controlled text: a Bluetooth device's advertised
+// model name. Left as is, a device calling itself "--replace-id=5" would
+// overwrite another application's notification, and "--app-name=Firefox"
+// would change the shown sender. Every recognized option starts with a dash,
+// so a positional that starts with one gets an invisible WORD JOINER (U+2060)
+// in front: it renders as nothing and can never match an option.
+var OPTION_GUARD = "\u2060"
+
+function positionalText(value) {
+  var text = String(value)
+  return text.charAt(0) === "-" ? OPTION_GUARD + text : text
+}
+
+// Every value is its own array element. Nothing is ever assembled into a shell
+// string, so a device that names itself after a command cannot run one. All
+// flags come before the two positionals (headline, then body), and body is
+// last, so nothing follows it that a device name could hijack.
 function notificationCommand(event, replaceId) {
   var text = notificationText(event)
   var command = [
@@ -634,7 +642,7 @@ function notificationCommand(event, replaceId) {
   var id = Number(replaceId)
   if (isFinite(id) && id > 0) command.push("-r", String(id))
 
-  command.push(text.headline, text.body)
+  command.push(positionalText(text.headline), positionalText(text.body))
 
   return command
 }
@@ -657,6 +665,7 @@ if (typeof module !== "undefined") {
     notificationText: notificationText,
     notificationIcon: notificationIcon,
     notificationCommand: notificationCommand,
+    positionalText: positionalText,
     normalizeMac: normalizeMac,
     macFromNativePath: macFromNativePath,
     colonMac: colonMac,
