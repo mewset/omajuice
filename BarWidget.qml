@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 
 // Bar item: an icon plus the lowest selected device's level, and the count
@@ -46,9 +47,9 @@ BarWidget {
   readonly property bool headsetMode: modeTarget !== null && modeTarget.mode === Model.ProfileMode.Headset
   readonly property string deviceGlyph: headsetMode ? "\u{f02ce}" : summary.charging ? "\u{f0084}" : "\u{f02cb}"
   readonly property string barFontFamily: bar ? bar.fontFamily : Style.fontFamily
-  readonly property color barForeground: bar ? bar.barForeground : Color.foreground
+  readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property color levelColor: summary.lowest >= 0 && summary.lowest <= lowBatteryThreshold
-    ? (bar ? bar.urgent : Color.urgent)
+    ? (bar ? bar.urgent : Commons.Color.urgent)
     : barForeground
 
   // One row per line in a vertical bar: icon first, then the lowest level

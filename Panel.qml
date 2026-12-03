@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 
 // Device list opened from the bar widget: one row per selected device,
@@ -30,8 +31,8 @@ Panel {
   readonly property var devices: service ? service.devices : []
   readonly property bool showAllDevices: setting("showAllDevices", false) === true
   readonly property int lowBatteryThreshold: Number(setting("lowBatteryThreshold", 20))
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.fontFamily
 
