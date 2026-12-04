@@ -576,25 +576,46 @@ function setProfileCommand(cardName, profile) {
 
 var APP_NAME = "omajuice"
 
+// Omarchy's notification daemon reads the body as more than text: a bare
+// http(s) URL becomes the card's click target and an in-body link, a
+// sender's <a href> and <b>/<i>/... stay markup, entities are decoded first
+// (so "http&#58;//..." is a link too), and a number near "code" or
+// "verification" is offered for copying. A device names itself, so its name
+// must not be able to form any of that.
+//
+// Every one of those patterns needs ASCII characters standing next to each
+// other. displayLabel puts an invisible WORD JOINER (U+2060) between every
+// pair of adjacent ASCII characters and at both ends, so the name reads the
+// same but can match none of them, nor join with the text around it. Pairs
+// with a non-ASCII character are left alone, which keeps accents, combining
+// marks and emoji sequences rendering as they did.
+var DISPLAY_GUARD = "\u2060"
+
+function displayLabel(name) {
+  var text = String(name)
+  if (text === "") return ""
+  return DISPLAY_GUARD + text.replace(/([\x00-\x7f])(?=[\x00-\x7f])/g, "$1" + DISPLAY_GUARD) + DISPLAY_GUARD
+}
+
 function notificationText(event) {
   if (event.kind === "charged") {
-    return { headline: "Fully charged", body: String(event.model) }
+    return { headline: "Fully charged", body: displayLabel(event.model) }
   }
   if (event.kind === "disconnected") {
-    return { headline: "Device disconnected", body: String(event.model) }
+    return { headline: "Device disconnected", body: displayLabel(event.model) }
   }
   if (event.kind === "headset-mode") {
-    return { headline: "Headset mode", body: String(event.model) + ": microphone on" }
+    return { headline: "Headset mode", body: displayLabel(event.model) + ": microphone on" }
   }
   if (event.kind === "music-mode") {
-    return { headline: "Music mode", body: String(event.model) + ": high quality audio" }
+    return { headline: "Music mode", body: displayLabel(event.model) + ": high quality audio" }
   }
   if (event.kind === "mode-failed") {
-    return { headline: "Could not switch mode", body: String(event.model) }
+    return { headline: "Could not switch mode", body: displayLabel(event.model) }
   }
   return {
     headline: "Battery low",
-    body: String(event.model) + " at " + String(event.percentage) + "%"
+    body: displayLabel(event.model) + " at " + String(event.percentage) + "%"
   }
 }
 
@@ -686,6 +707,7 @@ if (typeof module !== "undefined") {
     MODE_LABELS: MODE_LABELS,
     UNAVAILABLE_LABEL: UNAVAILABLE_LABEL,
     detailsFor: detailsFor,
+    displayLabel: displayLabel,
     ProfileMode: ProfileMode,
     profileMode: profileMode,
     toggledMode: toggledMode,

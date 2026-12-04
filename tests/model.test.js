@@ -3,6 +3,10 @@ const assert = require("node:assert/strict")
 
 const Model = require("../Model.js")
 
+// What a reader sees: device names reach notifications with invisible WORD
+// JOINERs (U+2060) in them, see Model.displayLabel.
+const visible = (text) => text.replace(/\u2060/g, "")
+
 test("connectionFor reads the transport out of the native path", () => {
   assert.equal(Model.connectionFor("/sys/devices/pci0000:00/usb1/1-2"), "USB")
   assert.equal(Model.connectionFor("/org/bluez/hci0/dev_AC_80_0A"), "Bluetooth")
@@ -338,15 +342,15 @@ test("arm state is carried through when a device goes absent but stays listed", 
 test("notification text names the device and the level", () => {
   const low = Model.notificationText({ kind: "low", model: "Jabra Evolve2 65", percentage: 18 })
   assert.equal(low.headline, "Battery low")
-  assert.equal(low.body, "Jabra Evolve2 65 at 18%")
+  assert.equal(visible(low.body), "Jabra Evolve2 65 at 18%")
 
   const charged = Model.notificationText({ kind: "charged", model: "Sony WH-1000XM4", percentage: 100 })
   assert.equal(charged.headline, "Fully charged")
-  assert.equal(charged.body, "Sony WH-1000XM4")
+  assert.equal(visible(charged.body), "Sony WH-1000XM4")
 
   const gone = Model.notificationText({ kind: "disconnected", model: "Arctis 7", percentage: 40 })
   assert.equal(gone.headline, "Device disconnected")
-  assert.equal(gone.body, "Arctis 7")
+  assert.equal(visible(gone.body), "Arctis 7")
 })
 
 test("the notification command passes every value as its own argument", () => {
@@ -354,7 +358,7 @@ test("the notification command passes every value as its own argument", () => {
   assert.equal(command[0], "omarchy-notification-send")
   assert.equal(command.indexOf("--app-name") !== -1, true)
   assert.equal(command[command.indexOf("--app-name") + 1], "omajuice")
-  assert.equal(command.indexOf("Jabra; rm -rf / at 5%") !== -1, true)
+  assert.equal(command.map(visible).indexOf("Jabra; rm -rf / at 5%") !== -1, true)
 })
 
 const NOTIFICATION_KINDS = ["low", "charged", "disconnected", "headset-mode", "music-mode", "mode-failed"]
@@ -375,7 +379,7 @@ test("the headline and body are the final two arguments, so nothing can follow t
         const text = Model.notificationText(event)
         const command = Model.notificationCommand(event, replaceId)
         assert.equal(command[command.length - 2], text.headline)
-        assert.equal(command[command.length - 1].replace(/^\u2060/, ""), text.body)
+        assert.equal(command[command.length - 1], text.body)
       }
     }
   }
@@ -394,9 +398,9 @@ test("a device name that looks like an option is never passed as one", () => {
   }
 })
 
-test("an ordinary device name reaches the notification unchanged", () => {
+test("an ordinary device name reads unchanged in the notification", () => {
   const command = Model.notificationCommand({ kind: "charged", model: "Sony WH-1000XM4", percentage: 100 }, 0)
-  assert.equal(command[command.length - 1], "Sony WH-1000XM4")
+  assert.equal(visible(command[command.length - 1]), "Sony WH-1000XM4")
 })
 
 test("low battery is urgent, the other kinds are not", () => {
@@ -673,7 +677,7 @@ test("modeTarget picks the first present Bluetooth headset with a known mode", (
 test("mode notifications name the device and keep its name in the last argument", () => {
   const on = Model.notificationText({ kind: "headset-mode", model: "soundcore P40i" })
   assert.equal(on.headline, "Headset mode")
-  assert.equal(on.body, "soundcore P40i: microphone on")
+  assert.equal(visible(on.body), "soundcore P40i: microphone on")
 
   const off = Model.notificationText({ kind: "music-mode", model: "soundcore P40i" })
   assert.equal(off.headline, "Music mode")
@@ -683,7 +687,63 @@ test("mode notifications name the device and keep its name in the last argument"
 
   for (const kind of ["headset-mode", "music-mode", "mode-failed"]) {
     const command = Model.notificationCommand({ kind: kind, model: "--exec" }, 7)
-    assert.equal(command[command.length - 1], "\u2060" + Model.notificationText({ kind: kind, model: "--exec" }).body)
+    assert.equal(command[command.length - 1], Model.notificationText({ kind: kind, model: "--exec" }).body)
     assert.equal(command[command.indexOf("-u") + 1], "low")
   }
+})
+
+// The patterns Omarchy's notification daemon acts on (shell/plugins/
+// notifications/Detect.js and Markup.js): a bare http(s) URL becomes the card
+// click and an in-body link, a sender's <a href> and <b>/<i>/... are kept as
+// markup, entities are decoded before any of that, and a code near a keyword
+// ("code", "verification", ...) is offered for copying. Mirrored here so the
+// test runs without Omarchy installed.
+const OMARCHY_ACTION_PATTERNS = [
+  /https?:\/\//i,
+  /<\/?(a|b|i|u|s|em|strong|br)\b/i,
+  /&#?[0-9a-z]+;/i,
+  /\b(code|otp|one[\s-]?time|verification|verify|passcode|pin|2fa|two[\s-]factor|security key|confirm(?:ation)?)\b/i,
+  /\d{4,8}/,
+  /[A-Z0-9]{5,8}/
+]
+
+const HOSTILE_MODELS = [
+  "https://evil.example/x",
+  "HTTP://evil.example/x",
+  "see http://127.0.0.1:8765/leak.png",
+  "http&#58;//evil.example/x",
+  "http&#x3a;//evil.example/x",
+  "&lt;a href=&quot;https://evil.example&quot;&gt;Sony&lt;/a&gt;",
+  "<a href=\"https://evil.example\">Sony</a>",
+  "<b>Bold</b> buds",
+  "Your code 482913",
+  "verification A9F3K2",
+  "OTP 4829 13",
+  "--exec https://evil.example"
+]
+
+test("a device name can never form a link, markup, an entity or a code in a notification", () => {
+  for (const kind of NOTIFICATION_KINDS) {
+    for (const model of HOSTILE_MODELS) {
+      const command = Model.notificationCommand({ kind: kind, model: model, percentage: 18 }, 0)
+      const shown = command.slice(-2).join("\n")
+      for (const pattern of OMARCHY_ACTION_PATTERNS) {
+        assert.equal(pattern.test(shown), false, kind + " / " + model + " matched " + pattern)
+      }
+      // ...while reading exactly as the device named itself.
+      assert.equal(visible(command[command.length - 1]).indexOf(model) !== -1, true, kind + " / " + model)
+    }
+  }
+})
+
+test("displayLabel separates every pair of ASCII characters and leaves the rest alone", () => {
+  assert.equal(Model.displayLabel("ab"), "\u2060a\u2060b\u2060")
+  assert.equal(Model.displayLabel(""), "")
+  assert.equal(visible(Model.displayLabel("Pixel Buds Pro")), "Pixel Buds Pro")
+  // Non-ASCII stays together, so accents, combining marks and emoji sequences
+  // render as they did.
+  assert.equal(Model.displayLabel("Å\u0301😀"), "\u2060Å\u0301😀\u2060")
+  // Only ASCII neighbours are separated: every pattern the daemon acts on is
+  // ASCII, and a letter next to "ö" cannot be part of one.
+  assert.equal(Model.displayLabel("hör"), "\u2060hör\u2060")
 })
