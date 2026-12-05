@@ -67,11 +67,24 @@ BarWidget {
   // The shell hands settings to widgets only, so the service is told here.
   // Every monitor pushes the same object, which is why applySettings must be
   // idempotent.
+  //
+  // Nothing is pushed until the shell has assigned settings at least once.
+  // Bar.qml's injectProps sets `bar` before `settings`, so `service` turns
+  // non-null while `settings` is still this widget's own `({})` default.
+  // Pushing that would make the service take its first, notifying
+  // evaluation against the defaults instead of the user's settings - arming
+  // a device that is low under the user's threshold, or announcing one the
+  // user asked not to hear about - and the real settings arriving a moment
+  // later only re-baseline silently. An all-defaults user is still handed
+  // a fresh `{}` by the shell, which counts as received.
+  property bool settingsReceived: false
+
   onSettingsChanged: {
+    settingsReceived = true
     if (service) service.applySettings(settings)
     injectPanel()
   }
-  Component.onCompleted: if (service) service.applySettings(settings)
+  Component.onCompleted: if (service && settingsReceived) service.applySettings(settings)
 
   function open() {
     if (panelLoader.item) panelLoader.item.open()
@@ -127,7 +140,7 @@ BarWidget {
   // or notify until its first applySettings, so a missed window means the
   // plugin stays silent for the rest of the session unless caught here too.
   onServiceChanged: {
-    if (service) service.applySettings(settings)
+    if (service && settingsReceived) service.applySettings(settings)
     injectPanel()
   }
 

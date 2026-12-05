@@ -158,6 +158,7 @@ Panel {
                 // peripheral could name itself "<img src=...>". AutoText would
                 // render that as rich text and fetch the image on panel open.
                 textFormat: Text.PlainText
+                maximumLineCount: 1
                 text: deviceItem.modelData.model
               }
 

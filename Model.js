@@ -51,10 +51,24 @@ function connectionFor(nativePath) {
   return "Bluetooth"
 }
 
+// A device names itself, so its name is untrusted. Control, line-separator
+// and bidi-override characters would let it forge extra notification lines
+// or reorder what the panel shows, and a name of any length would be held
+// and rendered in full.
+var NAME_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g
+var MAX_NAME_LENGTH = 64
+
+function cleanName(value) {
+  var text = String(value || "").replace(NAME_CONTROL_CHARACTERS, " ").replace(/\s+/g, " ").trim()
+  if (text.length <= MAX_NAME_LENGTH) return text
+  // Never end on half a surrogate pair.
+  return text.slice(0, MAX_NAME_LENGTH).replace(/[\ud800-\udbff]$/, "").trim()
+}
+
 function toDevice(source) {
   var input = source || {}
   var nativePath = String(input.nativePath || "")
-  var model = String(input.model || "")
+  var model = cleanName(input.model)
   var name = model !== "" ? model : "Unknown device"
 
   return {
@@ -288,8 +302,10 @@ function sinkNameMatchesMac(nodeName, mac) {
   var wanted = normalizeMac(mac)
   if (wanted === "" || typeof nodeName !== "string") return false
   if (nodeName.indexOf(SINK_PREFIX) !== 0) return false
-  var hex = nodeName.slice(SINK_PREFIX.length).replace(/[^0-9a-fA-F]/g, "").toLowerCase()
-  return hex.indexOf(wanted) !== -1
+  // Only the segment that holds the address counts: a substring match over
+  // the whole name would let the hex in the profile suffix ("a2dp-sink")
+  // complete a different device's MAC.
+  return normalizeMac(nodeName.slice(SINK_PREFIX.length).split(".")[0]) === wanted
 }
 
 // PipeWire's api.bluez5.codec values.
@@ -361,15 +377,24 @@ function settingIdsCommand(mac) {
   return deviceCommand(mac, ["list-settings", "--no-categories", "--json"])
 }
 
-function parseSettingIds(text) {
-  var settings = parseJson(text)
-  return isPlainObject(settings) ? Object.keys(settings) : null
-}
-
 var SOUNDCORE_READ_IDS = [
   "ambientSoundMode", "batteryLevelLeft", "batteryLevelRight",
   "caseBatteryLevel", "twsStatus", "hostDevice"
 ]
+
+// Only the ids this plugin ever reads are kept: the list is cached for the
+// whole shell session, so whatever else a device advertises would be held
+// for nothing.
+function parseSettingIds(text) {
+  var settings = parseJson(text)
+  if (!isPlainObject(settings)) return null
+  var ids = []
+  for (var key in settings) if (SOUNDCORE_READ_IDS.indexOf(key) !== -1) ids.push(key)
+  return ids
+}
+
+// Every value the panel shows is a short string ("NoiseCanceling", "4/5").
+var MAX_SETTING_VALUE_LENGTH = 64
 
 function readCommand(mac, availableIds) {
   var rest = ["setting"]
@@ -392,7 +417,10 @@ function parseSettingValues(text) {
   for (var i = 0; i < list.length; i++) {
     var entry = list[i]
     if (!isPlainObject(entry) || typeof entry.settingId !== "string" || !isPlainObject(entry.value)) continue
-    values[entry.settingId] = entry.value.value
+    if (SOUNDCORE_READ_IDS.indexOf(entry.settingId) === -1) continue
+    var value = entry.value.value
+    if (typeof value !== "string" || value.length > MAX_SETTING_VALUE_LENGTH) continue
+    values[entry.settingId] = value
     accepted++
   }
   return accepted === 0 ? null : values
@@ -646,6 +674,23 @@ function positionalText(value) {
   return text.charAt(0) === "-" ? OPTION_GUARD + text : text
 }
 
+// One notification replaces the previous one on screen (they share the id
+// from -p/-r), so a pending event that a newer one for the same key follows
+// would only flash past: it is dropped. The cap bounds what a slow or hung
+// notification daemon can make pile up; the oldest go first.
+var MAX_PENDING_NOTIFICATIONS = 4
+
+function enqueueNotification(pending, event, limit) {
+  var cap = Number(limit) > 0 ? Number(limit) : MAX_PENDING_NOTIFICATIONS
+  var next = []
+  var list = Array.isArray(pending) ? pending : []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].key !== event.key) next.push(list[i])
+  }
+  next.push(event)
+  return next.length > cap ? next.slice(next.length - cap) : next
+}
+
 // Every value is its own array element. Nothing is ever assembled into a shell
 // string, so a device that names itself after a command cannot run one. All
 // flags come before the two positionals (headline, then body), and body is
@@ -673,6 +718,8 @@ if (typeof module !== "undefined") {
     DeviceType: DeviceType,
     DeviceState: DeviceState,
     connectionFor: connectionFor,
+    cleanName: cleanName,
+    MAX_NAME_LENGTH: MAX_NAME_LENGTH,
     toDevice: toDevice,
     KEYWORDS: KEYWORDS,
     matchesKeyword: matchesKeyword,
@@ -686,6 +733,8 @@ if (typeof module !== "undefined") {
     notificationText: notificationText,
     notificationIcon: notificationIcon,
     notificationCommand: notificationCommand,
+    MAX_PENDING_NOTIFICATIONS: MAX_PENDING_NOTIFICATIONS,
+    enqueueNotification: enqueueNotification,
     positionalText: positionalText,
     normalizeMac: normalizeMac,
     macFromNativePath: macFromNativePath,

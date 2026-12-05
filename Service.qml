@@ -145,12 +145,13 @@ Item {
     recompute()
   }
 
+  // Bounded and coalesced by Model.enqueueNotification: a newer event for
+  // the same device or mode replaces the pending one, and at most
+  // MAX_PENDING_NOTIFICATIONS wait while a slow daemon holds up the send.
   property var _queue: []
 
   function queue(event) {
-    var pending = _queue.slice(0)
-    pending.push(event)
-    _queue = pending
+    _queue = Model.enqueueNotification(_queue, event)
   }
 
   function sendNext() {
@@ -158,11 +159,25 @@ Item {
     var pending = _queue.slice(0)
     var event = pending.shift()
     _queue = pending
+    notificationStdout.reset()
     notificationProcess.command = Model.notificationCommand(event, _notificationId)
     notificationProcess.running = true
+    notificationTimeout.arm()
   }
 
-  onUpowerDevicesChanged: refreshDebounce.restart()
+  // Every UPower signal restarts the debounce, so a device that changes
+  // faster than its interval would otherwise hold refresh() off for as long
+  // as it keeps doing so. Past refreshMaxWait the timer is left to fire.
+  readonly property int refreshMaxWait: 1000
+  property real _refreshPendingSince: 0
+
+  function scheduleRefresh() {
+    var now = Date.now()
+    if (!refreshDebounce.running) _refreshPendingSince = now
+    if (now - _refreshPendingSince < refreshMaxWait) refreshDebounce.restart()
+  }
+
+  onUpowerDevicesChanged: scheduleRefresh()
 
   // A UPower device changes its own properties in place rather than being
   // replaced, so reacting to the list alone (onUpowerDevicesChanged) is not
@@ -176,15 +191,15 @@ Item {
     delegate: Connections {
       required property var modelData
       target: modelData
-      function onReadyChanged() { refreshDebounce.restart() }
-      function onPercentageChanged() { refreshDebounce.restart() }
-      function onStateChanged() { refreshDebounce.restart() }
-      function onIsPresentChanged() { refreshDebounce.restart() }
-      function onTypeChanged() { refreshDebounce.restart() }
-      function onModelChanged() { refreshDebounce.restart() }
-      function onNativePathChanged() { refreshDebounce.restart() }
-      function onPowerSupplyChanged() { refreshDebounce.restart() }
-      function onIsLaptopBatteryChanged() { refreshDebounce.restart() }
+      function onReadyChanged() { root.scheduleRefresh() }
+      function onPercentageChanged() { root.scheduleRefresh() }
+      function onStateChanged() { root.scheduleRefresh() }
+      function onIsPresentChanged() { root.scheduleRefresh() }
+      function onTypeChanged() { root.scheduleRefresh() }
+      function onModelChanged() { root.scheduleRefresh() }
+      function onNativePathChanged() { root.scheduleRefresh() }
+      function onPowerSupplyChanged() { root.scheduleRefresh() }
+      function onIsLaptopBatteryChanged() { root.scheduleRefresh() }
     }
   }
 
@@ -195,21 +210,94 @@ Item {
     onTriggered: root.refresh()
   }
 
+  // Collects a process's stdout up to `limit` characters. Past that the
+  // text is dropped, `overflowed` is set and overflow() asks the owner to
+  // end the process: nothing an external tool prints is buffered or parsed
+  // beyond the limit. reset() before every start.
+  component BoundedOutput: SplitParser {
+    property int limit: 65536
+    property string text: ""
+    property bool overflowed: false
+    signal overflow()
+
+    splitMarker: ""
+
+    function reset() {
+      text = ""
+      overflowed = false
+    }
+
+    onRead: function (data) {
+      if (overflowed) return
+      if (text.length + data.length > limit) {
+        text = ""
+        overflowed = true
+        overflow()
+        return
+      }
+      text += data
+    }
+  }
+
+  // Ends a process that outlives `timeout`: SIGTERM first, then SIGKILL if
+  // it is still running `grace` later, so a child that ignores TERM cannot
+  // keep its job locked for the rest of the session. arm() on every start.
+  component Watchdog: Timer {
+    property var process: null
+    property int timeout: 5000
+    property int grace: 2000
+    property bool terminated: false
+
+    interval: terminated ? grace : timeout
+    repeat: false
+
+    function arm() {
+      terminated = false
+      restart()
+    }
+
+    onTriggered: {
+      if (!process || !process.running) return
+      if (!terminated) {
+        terminated = true
+        process.signal(15)
+        restart()
+      } else {
+        process.signal(9)
+      }
+    }
+  }
+
   // A failed send is not worth a surface of its own. The next event notifies
   // again, and the captured id keeps notifications replacing rather than
   // stacking.
+  Watchdog {
+    id: notificationTimeout
+    process: notificationProcess
+    timeout: 10000
+  }
+
   Process {
     id: notificationProcess
     running: false
     command: []
-    stdout: StdioCollector {
+    // The only output is the notification id.
+    stdout: BoundedOutput {
       id: notificationStdout
-      waitForEnd: true
+      limit: 64
+      onOverflow: notificationProcess.signal(15)
     }
     onExited: function (exitCode) {
-      var id = parseInt(String(notificationStdout.text || "").trim(), 10)
+      notificationTimeout.stop()
+      var id = notificationStdout.overflowed ? NaN : parseInt(notificationStdout.text.trim(), 10)
       if (exitCode === 0 && isFinite(id) && id > 0) root._notificationId = id
       root.sendNext()
+    }
+    // A command that fails to start emits no exited, which would leave the
+    // queue waiting for the next device event. sendNext is a no-op while a
+    // send is running, so the deferred call is safe after a normal exit too.
+    onRunningChanged: {
+      if (!running) Qt.callLater(root.sendNext)
     }
   }
 
@@ -287,9 +375,10 @@ Item {
 
   function _runModeStep(job, command) {
     _modeJob = job
+    modeStdout.reset()
     modeProcess.command = command
     modeProcess.running = true
-    modeTimeout.restart()
+    modeTimeout.arm()
   }
 
   // Step one lists the cards to find the best profile for the target mode,
@@ -318,25 +407,25 @@ Item {
 
   // Watchdog only, like soundcoreTimeout: pactl answers in milliseconds, so
   // one that hangs is ended to unlock the switch.
-  Timer {
+  Watchdog {
     id: modeTimeout
-    interval: 5000
-    repeat: false
-    onTriggered: {
-      if (modeProcess.running) modeProcess.signal(15)
-    }
+    process: modeProcess
+    timeout: 5000
   }
 
   Process {
     id: modeProcess
     running: false
     command: []
-    stdout: StdioCollector {
+    // The card list grows with every audio device on the system; 1 MiB is
+    // far past any real one. Past it the step fails as "mode-failed".
+    stdout: BoundedOutput {
       id: modeStdout
-      waitForEnd: true
+      limit: 1048576
+      onOverflow: modeProcess.signal(15)
     }
     onExited: function (exitCode) {
-      root._modeStepEnded(exitCode, String(modeStdout.text || ""))
+      root._modeStepEnded(modeStdout.overflowed ? -1 : exitCode, modeStdout.text)
     }
     // Same guard as soundcoreProcess: a command that fails to start (pactl
     // missing) emits no exited, and would leave the switch locked.
@@ -434,9 +523,10 @@ Item {
       }
 
       _currentJob = job
+      soundcoreStdout.reset()
       soundcoreProcess.command = command
       soundcoreProcess.running = true
-      soundcoreTimeout.restart()
+      soundcoreTimeout.arm()
     }
   }
 
@@ -529,25 +619,25 @@ Item {
   // Watchdog only: it ends an openscq30 call that never exits so the queue
   // cannot stay locked. It never starts openscq30 - that runs only on panel
   // open and on a mode click, and no Timer may start it.
-  Timer {
+  Watchdog {
     id: soundcoreTimeout
-    interval: 10000
-    repeat: false
-    onTriggered: {
-      if (soundcoreProcess.running) soundcoreProcess.signal(15)
-    }
+    process: soundcoreProcess
+    timeout: 10000
   }
 
   Process {
     id: soundcoreProcess
     running: false
     command: []
-    stdout: StdioCollector {
+    // openscq30's replies are a few hundred bytes; past the limit the job
+    // fails as "unavailable", like any other unreadable reply.
+    stdout: BoundedOutput {
       id: soundcoreStdout
-      waitForEnd: true
+      limit: 65536
+      onOverflow: soundcoreProcess.signal(15)
     }
     onExited: function (exitCode) {
-      root._jobEnded(exitCode, String(soundcoreStdout.text || ""))
+      root._jobEnded(soundcoreStdout.overflowed ? -1 : exitCode, soundcoreStdout.text)
     }
     // A command that fails to start emits no exited, only runningChanged, and
     // would leave _currentJob set and every later refresh blocked. exited and

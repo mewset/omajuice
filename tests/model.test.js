@@ -747,3 +747,58 @@ test("displayLabel separates every pair of ASCII characters and leaves the rest 
   // ASCII, and a letter next to "ö" cannot be part of one.
   assert.equal(Model.displayLabel("hör"), "\u2060hör\u2060")
 })
+
+test("enqueueNotification replaces a pending event for the same key", () => {
+  const low = { kind: "low", key: "/org/bluez/hci0/dev_A", model: "A", percentage: 15 }
+  const other = { kind: "full", key: "/org/bluez/hci0/dev_B", model: "B", percentage: 100 }
+  const full = { kind: "full", key: "/org/bluez/hci0/dev_A", model: "A", percentage: 100 }
+  let pending = Model.enqueueNotification([], low)
+  pending = Model.enqueueNotification(pending, other)
+  pending = Model.enqueueNotification(pending, full)
+  assert.deepEqual(pending, [other, full])
+})
+
+test("enqueueNotification keeps only the newest events past the cap", () => {
+  let pending = []
+  for (let i = 0; i < 50; i++) pending = Model.enqueueNotification(pending, { kind: "full", key: "k" + i })
+  assert.equal(pending.length, Model.MAX_PENDING_NOTIFICATIONS)
+  assert.deepEqual(pending.map((event) => event.key), ["k46", "k47", "k48", "k49"])
+  assert.equal(Model.enqueueNotification(pending, { kind: "low", key: "x" }, 2).length, 2)
+  assert.deepEqual(Model.enqueueNotification(null, { kind: "low", key: "x" }), [{ kind: "low", key: "x" }])
+})
+
+test("cleanName strips control and bidi characters and caps the length", () => {
+  assert.equal(Model.cleanName("Head\nset‮evil\u0007"), "Head set evil")
+  assert.equal(Model.cleanName("  soundcore   P40i "), "soundcore P40i")
+  assert.equal(Model.cleanName(null), "")
+  assert.equal(Model.cleanName("x".repeat(500)).length, Model.MAX_NAME_LENGTH)
+  // An emoji straddling the cut is dropped whole, never left as half a pair.
+  const cut = Model.cleanName("a".repeat(Model.MAX_NAME_LENGTH - 1) + "\u{1F3A7}")
+  assert.equal(/[\ud800-\udbff]$/.test(cut), false)
+  assert.equal(Model.toDevice({ model: "Evil\n\nForged line" }).model, "Evil Forged line")
+  assert.equal(Model.toDevice({ model: "‮\n" }).model, "Unknown device")
+})
+
+test("sinkNameMatchesMac compares the address segment, not a substring", () => {
+  // De-punctuated, this name contains abbccddeeffa: a2dp's "a" completes it.
+  assert.equal(Model.sinkNameMatchesMac("bluez_output.AA_BB_CC_DD_EE_FF.a2dp-sink", "abbccddeeffa"), false)
+  assert.equal(Model.sinkNameMatchesMac("bluez_output.AA_BB_CC_DD_EE_FF.a2dp-sink", "aabbccddeeff"), true)
+  assert.equal(Model.sinkNameMatchesMac("bluez_output.AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:FF"), true)
+})
+
+test("parseSettingIds keeps only the ids the plugin reads", () => {
+  const text = JSON.stringify({ ambientSoundMode: {}, firmwareVersion: {}, batteryLevelLeft: {}, junk1: {} })
+  assert.deepEqual(Model.parseSettingIds(text), ["ambientSoundMode", "batteryLevelLeft"])
+  assert.deepEqual(Model.parseSettingIds("{}"), [])
+})
+
+test("parseSettingValues keeps only known ids with short string values", () => {
+  const text = JSON.stringify([
+    { settingId: "ambientSoundMode", value: { value: "Transparency" } },
+    { settingId: "unknownSetting", value: { value: "x" } },
+    { settingId: "batteryLevelLeft", value: { value: { nested: true } } },
+    { settingId: "batteryLevelRight", value: { value: "y".repeat(1000) } }
+  ])
+  assert.deepEqual(Model.parseSettingValues(text), { ambientSoundMode: "Transparency" })
+  assert.equal(Model.parseSettingValues(JSON.stringify([{ settingId: "junk", value: { value: "x" } }])), null)
+})
